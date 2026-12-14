@@ -17,7 +17,7 @@ ALLOWED_HTML_TAGS = {
     "ul", "ol", "li",
     "strong", "b", "em", "i", "u", "small", "mark",
     "sub", "sup",
-    "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+    "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td",
     "div", "span", "blockquote", "pre", "code", "a",
 }
 
@@ -68,6 +68,11 @@ MOJIBAKE_RE = re.compile(
 # Ordered symbol replacements inside math blocks
 SYMBOL_MAP = [
     (r"\\rightleftharpoons", "⇌"),
+    (r"\\sqrt\{([^{}]+)\}", r"√(\1)"),
+    (r"\\sqrt\b", "√"),
+    (r"\\sum\b", "Σ"),
+    (r"\\bar\{([^{}]+)\}", "\\1\u0304"),
+    (r"\\bar\s+([A-Za-z])", "\\1\u0304"),
     (r"\\times", "×"),
     (r"\\div", "÷"),
     (r"\\cdot", "·"),
@@ -94,6 +99,12 @@ SYMBOL_MAP = [
     (r"\\%", "%"),
     (r"\{,\}", ","),
 ]
+
+# Match 1 or 2 backslashes before (, ), [, ] after json.loads()
+DISPLAY_DOLLAR_RE = re.compile(r"\$\$([\s\S]+?)\$\$")
+PAREN_MATH_RE = re.compile(r"\\{1,2}\(([\s\S]+?)\\{1,2}\)")
+BRACKET_MATH_RE = re.compile(r"\\{1,2}\[([\s\S]+?)\\{1,2}\]")
+INLINE_DOLLAR_RE = re.compile(r"(?<!\\)\$([^0-9\s][^$\n]*?)\$")
 
 
 class HTMLAuditParser(HTMLParser):
@@ -182,7 +193,7 @@ def unwrap_text_commands(s: str) -> str:
 
 def convert_fractions(s: str) -> str:
     """Convert \\frac{num}{den} into num / den."""
-    pattern = re.compile(r"\\frac\{([^{}]*)\}\{([^{}]*)\}")
+    pattern = re.compile(r"\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}")
     while pattern.search(s):
         s = pattern.sub(r"\1 / \2", s)
     return s
@@ -205,16 +216,16 @@ def clean_math_expression(expr: str) -> str:
     """Convert a single LaTeX math expression into clean HTML + Unicode."""
     s = expr.strip()
 
-    # Collapse accidental double-escaped commands (e.g. \\text -> \text)
-    s = re.sub(r"\\\\(?=[a-zA-Z%])", r"\\", s)
+    # Collapse double-escaped backslashes (e.g. \\text -> \text, \\approx -> \approx)
+    s = s.replace("\\\\", "\\")
 
-    # 1. Convert symbols & degree signs first (before generic ^ handling)
+    # 1. Convert symbols, radicals, bars & degree signs first (before generic ^ handling)
     for pat, repl in SYMBOL_MAP:
         s = re.sub(pat, repl, s)
 
-    # 2. Convert fractions and unwrap \text{...}
-    s = convert_fractions(s)
+    # 2. Unwrap \text{...} first so nested braces inside \frac{\text{...}}{...} clear, then convert fractions
     s = unwrap_text_commands(s)
+    s = convert_fractions(s)
 
     # 3. Braced superscripts and subscripts: ^{2+} -> <sup>2+</sup>, _{2} -> <sub>2</sub>
     while re.search(r"\^\{([^{}]+)\}", s):
@@ -226,8 +237,9 @@ def clean_math_expression(expr: str) -> str:
     s = re.sub(r"\^([A-Za-z0-9+\-])", r"<sup>\1</sup>", s)
     s = re.sub(r"_([A-Za-z0-9+\-])", r"<sub>\1</sub>", s)
 
-    # 5. Flatten any nested <sub> or <sup> tags (e.g., P_{AO2} -> P<sub>AO2</sub>)
+    # 5. Flatten any nested <sub> or <sup> tags (e.g., P_{AO2} -> P<sub>AO2</sub>) and run fractions again
     s = flatten_nested_scripts(s)
+    s = convert_fractions(s)
 
     # 6. Strip leftover grouping braces and normalize spacing
     s = s.replace("{", "").replace("}", "")
@@ -235,25 +247,45 @@ def clean_math_expression(expr: str) -> str:
     return s
 
 
-# Match $$...$$, \(...\), \[...\], or inline $...$ (ignoring currency like $50)
-MATH_BLOCK_RE = re.compile(
-    r"\$\$([\s\S]+?)\$\$"
-    r"|\\\(([\s\S]+?)\\\)"
-    r"|\\\[([\s\S]+?)\\\]"
-    r"|(?<!\\)\$([^0-9\s][^$\n]*?)\$"
-)
+def clean_bare_latex(text: str) -> str:
+    """Clean stray LaTeX commands/wrappers that appear outside $...$ or \\(...\\) delimiters."""
+    # Collapse double backslashes before known LaTeX command names (use lambda to avoid regex template escape error)
+    text = re.sub(
+        r"\\\\(?=(?:text|mathrm|mathbf|mathit|frac|sqrt|sum|bar|rightleftharpoons|times|div|cdot|approx|sim|neq|leq|geq|pm|degree|Delta|alpha|beta|gamma|theta|lambda|mu|sigma|Sigma|omega|Omega)\b)",
+        lambda m: "\\",
+        text,
+    )
+
+    # Replace bare symbol commands and unwrap \text{...} before converting fractions
+    for pat, repl in SYMBOL_MAP:
+        text = re.sub(pat, repl, text)
+    text = unwrap_text_commands(text)
+    text = convert_fractions(text)
+
+    # Convert braced superscripts/subscripts attached to identifiers/tags (e.g. Ca^{2+}, VO_{2}, P_{AO2})
+    while re.search(r"(?<=[A-Za-z0-9>)])\^\{([^{}]+)\}", text):
+        text = re.sub(r"(?<=[A-Za-z0-9>)])\^\{([^{}]+)\}", r"<sup>\1</sup>", text)
+    while re.search(r"(?<=[A-Za-z0-9>)])_\{([^{}]+)\}", text):
+        text = re.sub(r"(?<=[A-Za-z0-9>)])_\{([^{}]+)\}", r"<sub>\1</sub>", text)
+
+    text = flatten_nested_scripts(text)
+    text = convert_fractions(text)
+    return text
 
 
 def clean_string(text: str) -> str:
     # Step 1: Repair UTF-8 mojibake & non-breaking spaces first
     text = repair_encoding_and_spaces(text)
 
-    # Step 2: Convert LaTeX math expressions to clean HTML/Unicode
-    def _repl(match: re.Match) -> str:
-        inner = next(g for g in match.groups() if g is not None)
-        return clean_math_expression(inner)
+    # Step 2: Convert delimited LaTeX math expressions
+    text = DISPLAY_DOLLAR_RE.sub(lambda m: clean_math_expression(m.group(1)), text)
+    text = PAREN_MATH_RE.sub(lambda m: clean_math_expression(m.group(1)), text)
+    text = BRACKET_MATH_RE.sub(lambda m: clean_math_expression(m.group(1)), text)
+    text = INLINE_DOLLAR_RE.sub(lambda m: clean_math_expression(m.group(1)), text)
 
-    return MATH_BLOCK_RE.sub(_repl, text)
+    # Step 3: Clean any remaining un-delimited LaTeX commands
+    text = clean_bare_latex(text)
+    return text
 
 
 def transform_node(node):
@@ -270,7 +302,7 @@ def transform_node(node):
 def audit_tree(node, path="root"):
     """Scan cleaned JSON for residual LaTeX, malformed HTML, or unrepaired mojibake."""
     residual_re = re.compile(
-        r"\$\$|\\\(|\\\)|\\\[|\\\]|\\(?:text|frac|times|sim|approx|rightleftharpoons|Delta)\b"
+        r"\$\$|\\\(|\\\)|\\\[|\\\]|\\(?:text|frac|sqrt|sum|bar|times|sim|approx|rightleftharpoons|Delta)\b"
     )
     latex_hits = []
     html_encoding_hits = []
