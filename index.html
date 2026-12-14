@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -386,11 +386,11 @@
 
             let modLinksHtml = "";
             (ch.modules || []).forEach(m => {
-              const href = m.href || `viewer.html?ch=${ch.num}&mod=${m.id}`;
+              const href = m.href || `viewer.html?ch=${ch.num ?? ch.number}&mod=${m.id ?? m.mod}`;
               modLinksHtml += `
                 <a href="${href}" class="module-card">
                   <div class="module-card-body">
-                    <span class="module-id-badge">${m.id || "Mod"}</span>
+                    <span class="module-id-badge">${m.id ?? m.mod ?? "Mod"}</span>
                     <span class="module-title-text">${m.title || "Interactive Lesson"}</span>
                   </div>
                   <span class="module-arrow">&rarr;</span>
@@ -402,7 +402,7 @@
               <summary>
                 <div class="summary-left">
                   <span class="chapter-chevron">&#9656;</span>
-                  <span class="chapter-name">${ch.title || ("Chapter " + ch.num)}</span>
+                  <span class="chapter-name">${ch.title || ("Chapter " + (ch.num ?? ch.number))}</span>
                 </div>
                 <span class="module-count">${(ch.modules || []).length} Modules</span>
               </summary>
